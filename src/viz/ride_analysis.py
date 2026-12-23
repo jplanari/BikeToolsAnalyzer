@@ -60,7 +60,7 @@ def run_heavy_analysis(df, bike_mass, crr, drivetrain_loss, rider_mass, ftp, w_p
     )
     
     # 2. Climb Detection
-    climbs = detect_climbs(df, min_length=1000, join_dist=1000)
+    climbs = detect_climbs(df)
     
     # 3. W' Balance (if FTP exists). A ride that uses more than the rider's W' means the stored figure is too low:
     # the balance is recalculated with the W' the ride needed, and the Power section offers to save it.
