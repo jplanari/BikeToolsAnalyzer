@@ -83,7 +83,7 @@ def _ride_figures(user, ride):
         today = pd.Timestamp.today().normalize()
         recent = pp.as_dict(pp.best_curve(db.get_power_records(user['name'], today - pd.Timedelta(days=89), today)))
     data = collect_ride_report(df, summary, settings, (filename or f"ride {ride['id']}").rsplit('.', 1)[0], dist_m,
-                               ascent_m, climbs=detect_climbs(df, min_length=1000, join_dist=1000),
+                               ascent_m, climbs=detect_climbs(df),
                                best_curve=best, recent_curve=recent, user_name=user['name'])
     return ride_figures(data)
 

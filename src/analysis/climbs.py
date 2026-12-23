@@ -4,151 +4,139 @@ import numpy as np
 import pandas as pd
 
 
-def detect_climbs(df, min_gradient=1.0, min_length=500, join_dist=1000):
+GRID_M = 10.0                 # elevation is resampled to this distance step
+SMOOTH_M = 150.0              # and smoothed over this distance: GPS / barometer noise is a few metres
+REVERSAL_M = 8.0              # a change of direction smaller than this is noise (hysteresis of the zigzag)
+MIN_GAIN_M = 25.0
+MIN_SCORE = 3000.0            # length (m) x average gradient (%): 1 km at 3 %, 500 m at 6 %, 6 km at 0.5 %
+TRIM_WINDOW_M = 100.0         # flat approaches and false flats at the top are cut off ...
+TRIM_GRADIENT = 1.5           # ... while the next 100 m rise less than this (%) or half the climb's average
+
+
+def _profile(df):
+    """Distance grid (m), smoothed elevation on it, and the row position of every grid point."""
+    d = pd.to_numeric(df['dist_m'], errors='coerce').ffill().fillna(0).cummax().to_numpy(dtype=float)
+    e = pd.to_numeric(df['ele'], errors='coerce').interpolate(limit_direction='both').to_numpy(dtype=float)
+    grid = np.arange(d[0], d[-1] + GRID_M / 2, GRID_M)
+    keep = np.r_[True, np.diff(d) > 0]                     # np.interp needs increasing distances
+    eg = np.interp(grid, d[keep], e[keep])
+    w = max(1, int(round(SMOOTH_M / GRID_M)))
+    eg = pd.Series(eg).rolling(w, min_periods=1, center=True).median()
+    eg = eg.rolling(w, min_periods=1, center=True).mean().to_numpy()
+    rows = np.clip(np.searchsorted(d, grid, side='left'), 0, len(d) - 1)
+    return grid, eg, rows
+
+
+def _turning_points(e):
+    """Alternating valleys and summits (grid positions), ignoring reversals smaller than REVERSAL_M."""
+    pts, kind = [0], None                                  # kind: +1 rising towards a summit, -1 falling
+    lo = hi = 0
+    for i in range(1, len(e)):
+        if kind != -1:                                     # rising or unknown: track the highest point
+            if e[i] > e[hi]:
+                hi = i
+            if e[hi] - e[i] >= REVERSAL_M:
+                pts.append(hi)
+                kind, lo = -1, i
+                continue
+        if kind != 1:                                      # falling or unknown: track the lowest point
+            if e[i] < e[lo]:
+                lo = i
+            if e[i] - e[lo] >= REVERSAL_M:
+                if lo != pts[-1]:
+                    pts.append(lo)
+                kind, hi = 1, i
+    pts.append(hi if kind == 1 else lo)
+    return sorted(set(pts))
+
+
+def _ascents(e, grid, join_dist):
+    """(valley, summit) grid positions; an ascent interrupted by a small dip is one climb."""
+    pts = _turning_points(e)
+    raw = [(a, b) for a, b in zip(pts, pts[1:]) if e[b] - e[a] >= REVERSAL_M]
+    merged = []
+    for a, b in raw:
+        if merged:
+            pa, pb = merged[-1]
+            drop = e[pb] - e[a]                            # height lost in the dip between the two
+            gain = e[pb] - e[pa] + e[b] - e[a]
+            if (e[b] > e[pb] and grid[a] - grid[pb] <= join_dist
+                    and drop <= max(REVERSAL_M * 1.5, 0.15 * gain)):
+                merged[-1] = (pa, b)
+                continue
+        merged.append((a, b))
+    return merged
+
+
+def _trim(e, grid, a, b):
+    """Cut the flat run-up and the false flat at the top off a climb: the ends are moved in while the next
+    TRIM_WINDOW_M rise less than TRIM_GRADIENT or half the climb's average gradient, whichever is more."""
+    def grad(i, j):
+        return (e[j] - e[i]) / max(grid[j] - grid[i], 1.0) * 100.0
+    step = max(1, int(TRIM_WINDOW_M / GRID_M))
+    if b - a <= 2 * step:
+        return a, b
+    low = max(TRIM_GRADIENT, 0.5 * grad(a, b))
+    while b - a > 2 * step and grad(a, a + step) < low:
+        a += 1
+    while b - a > 2 * step and grad(b - step, b) < low:
+        b -= 1
+    return a, b
+
+
+def _category(length_m, grade):
+    if length_m > 5000 and grade > 3.0:
+        return mark("Long & Steady")
+    if length_m > 3000 and grade > 4.0:
+        return mark("Mid & Average")
+    if length_m > 1000 and grade > 5.0:
+        return mark("Short & Steep")
+    if grade >= 6.0:
+        return mark("Punchy")
+    return mark("Generic Climb")
+
+
+def detect_climbs(df, min_gradient=2.0, min_length=400, join_dist=1500):
     """
-    Detects climbs with a dynamic merge step.
-    Merges climbs if the gap is < join_dist AND the elevation loss is < 10% of cumulative gain.
+    Climbs of a ride, from the elevation profile in distance (not time, so stops don't matter):
+
+    1. elevation resampled every 10 m and smoothed over 150 m;
+    2. split into ascents between valleys and summits, ignoring wiggles under 8 m;
+    3. an ascent interrupted by a short dip (within join_dist and losing at most 15 % of the height gained, or
+       12 m) is one climb;
+    4. the flat run-up and the false flat at the top are trimmed;
+    5. kept when it gains 25 m or more, is at least min_length long, averages min_gradient or more and scores
+       length x gradient >= 3000 (1 km at 3 %, 500 m at 6 %).
+
+    Returns dicts with start_idx / end_idx (index labels of df), length_m, elev_gain_m, avg_gradient_pct,
+    vam_mph (m/h) and type. Also adds df['ele_smooth'] (used by get_climb_segments).
     """
-    if df.empty or 'ele' not in df.columns or 'dist_m' not in df.columns:
+    if df.empty or 'ele' not in df.columns or 'dist_m' not in df.columns or df['ele'].notna().sum() < 2:
         return []
-
-    # 1. Smooth elevation
     df['ele_smooth'] = df['ele'].rolling(window=15, min_periods=1, center=True).mean()
+    grid, e, rows = _profile(df)
+    if len(grid) < 3:
+        return []
+    out = []
+    for a, b in _ascents(e, grid, join_dist):
+        a, b = _trim(e, grid, a, b)
+        length = float(grid[b] - grid[a])
+        gain = float(e[b] - e[a])
+        if length <= 0:
+            continue
+        grade = gain / length * 100.0
+        if gain < MIN_GAIN_M or length < min_length or grade < min_gradient or length * grade < MIN_SCORE:
+            continue
+        r0, r1 = int(rows[a]), int(rows[b])
+        vam = 0.0
+        if 'time' in df.columns:
+            secs = (pd.Timestamp(df['time'].iloc[r1]) - pd.Timestamp(df['time'].iloc[r0])).total_seconds()
+            vam = gain / (secs / 3600.0) if secs > 0 else 0.0
+        out.append({'start_idx': df.index[r0], 'end_idx': df.index[r1], 'length_m': length,
+                    'elev_gain_m': gain, 'avg_gradient_pct': grade, 'vam_mph': vam,
+                    'type': _category(length, grade)})
+    return out
 
-    # --- STEP 1: DETECT CANDIDATES (Greedy) ---
-    climbs = []
-    SEARCH_GRADIENT_THRESHOLD = 1.0  
-    
-    start_idx = None
-    lookahead_dist = 200 
-    N = len(df)
-    i = 0
-    step_size = 10 
-    
-    while i < N - step_size:
-        curr_dist = df.loc[i, 'dist_m']
-        
-        # Lookahead
-        mask = df['dist_m'] > (curr_dist + lookahead_dist)
-        if not mask.any():
-            break
-        
-        next_idx = mask.idxmax()
-        d_dist = df.loc[next_idx, 'dist_m'] - curr_dist
-        d_ele = df.loc[next_idx, 'ele_smooth'] - df.loc[i, 'ele_smooth']
-        grad = (d_ele / d_dist) * 100 if d_dist > 0 else 0
-        
-        if grad >= SEARCH_GRADIENT_THRESHOLD:
-            if start_idx is None:
-                start_idx = i
-            i += step_size
-        else:
-            if start_idx is not None:
-                climbs.append((start_idx, i))
-                start_idx = None
-            i += step_size
-            
-    if start_idx is not None:
-        climbs.append((start_idx, N-1))
-
-    # --- STEP 2: MERGE CLIMBS (Dynamic Logic) ---
-    merged_climbs = []
-    
-    if climbs:
-        # Initialize with the first climb
-        curr_start, curr_end = climbs[0]
-        
-        for i in range(1, len(climbs)):
-            next_start, next_end = climbs[i]
-            
-            # Calculate gap distance
-            dist_gap = df.loc[next_start, 'dist_m'] - df.loc[curr_end, 'dist_m']
-            
-            # Calculate Elevation Drop (Positive means we lost height)
-            ele_curr_end = df.loc[curr_end, 'ele_smooth']
-            ele_next_start = df.loc[next_start, 'ele_smooth']
-            drop = ele_curr_end - ele_next_start
-            
-            # Calculate Gains
-            # Note: Gain of 'curr' uses the *original* start, so it accumulates if we keep merging
-            gain_curr = ele_curr_end - df.loc[curr_start, 'ele_smooth']
-            gain_next = df.loc[next_end, 'ele_smooth'] - ele_next_start
-            
-            cumulative_gain = gain_curr + gain_next
-            
-            # MERGE CONDITION:
-            # 1. Distance is close enough
-            # 2. Elevation drop is small relative to the size of the climbs (10% rule)
-            #    We also merge if drop <= 0 (meaning the gap was actually flat or uphill)
-            
-            should_merge = False
-            if dist_gap < join_dist:
-                if drop <= 0:
-                    should_merge = True
-                elif drop < -(0.1 * cumulative_gain):
-                    should_merge = True
-            
-            if should_merge:
-                # Extend current end
-                curr_end = next_end
-            else:
-                # Close current and start a new one
-                merged_climbs.append((curr_start, curr_end))
-                curr_start, curr_end = next_start, next_end
-        
-        # Append the final holding climb
-        merged_climbs.append((curr_start, curr_end))
-    else:
-        merged_climbs = []
-
-    # --- STEP 3: CATEGORIZATION & FILTERING ---
-    final_climbs = []
-    
-    for start, end in merged_climbs:
-        d_start = df.loc[start, 'dist_m']
-        d_end = df.loc[end, 'dist_m']
-        length_m = d_end - d_start
-        
-        e_start = df.loc[start, 'ele_smooth']
-        e_end = df.loc[end, 'ele_smooth']
-        elev_gain = e_end - e_start
-        
-        if length_m > 0:
-            avg_grad = (elev_gain / length_m) * 100
-        else:
-            avg_grad = 0
-            
-        t_start = df.loc[start, 'time']
-        t_end = df.loc[end, 'time']
-        duration_h = (t_end - t_start).total_seconds() / 3600
-        vam = elev_gain / duration_h if duration_h > 0 else 0
-
-        # Categorization (Longest -> Shortest)
-        category = None
-        
-        if length_m > 5000 and avg_grad > 3.0:
-            category = mark("Long & Steady")
-        elif length_m > 3000 and avg_grad > 4.0:
-            category = mark("Mid & Average")
-        elif length_m > 1000 and avg_grad > 5.0:
-            category = mark("Short & Steep")
-        elif length_m > 500 and avg_grad > 8.0:
-            category = mark("Punchy")
-        elif length_m > 1000 and avg_grad > 2.5:
-            category = mark("Generic Climb")
-        
-        if category:
-            final_climbs.append({
-                'start_idx': start,
-                'end_idx': end,
-                'length_m': length_m,
-                'elev_gain_m': elev_gain,
-                'avg_gradient_pct': avg_grad,
-                'vam_mph': vam,
-                'type': category
-            })
-            
-    return final_climbs
 
 def get_climb_segments(df, start_idx, end_idx):
     """
