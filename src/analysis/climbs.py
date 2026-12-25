@@ -8,6 +8,8 @@ GRID_M = 10.0                 # elevation is resampled to this distance step
 SMOOTH_M = 150.0              # and smoothed over this distance: GPS / barometer noise is a few metres
 REVERSAL_M = 8.0              # a change of direction smaller than this is noise (hysteresis of the zigzag)
 MIN_GAIN_M = 25.0
+LONG_DRAG_GRADIENT = 1.5        # a long steady drag counts below min_gradient ...
+LONG_DRAG_GAIN_M = 75.0         # ... when it gains at least this much
 MIN_SCORE = 3000.0            # length (m) x average gradient (%): 1 km at 3 %, 500 m at 6 %, 6 km at 0.5 %
 TRIM_WINDOW_M = 100.0         # flat approaches and false flats at the top are cut off ...
 TRIM_GRADIENT = 1.5           # ... while the next 100 m rise less than this (%) or half the climb's average
@@ -105,8 +107,8 @@ def detect_climbs(df, min_gradient=2.0, min_length=400, join_dist=1500):
     3. an ascent interrupted by a short dip (within join_dist and losing at most 15 % of the height gained, or
        12 m) is one climb;
     4. the flat run-up and the false flat at the top are trimmed;
-    5. kept when it gains 25 m or more, is at least min_length long, averages min_gradient or more and scores
-       length x gradient >= 3000 (1 km at 3 %, 500 m at 6 %).
+    5. kept when it gains 25 m or more, is at least min_length long, averages min_gradient or more (or 1.5 %
+       when it gains 75 m or more: a long steady drag) and scores length x gradient >= 3000 (1 km at 3 %).
 
     Returns dicts with start_idx / end_idx (index labels of df), length_m, elev_gain_m, avg_gradient_pct,
     vam_mph (m/h) and type. Also adds df['ele_smooth'] (used by get_climb_segments).
@@ -125,7 +127,8 @@ def detect_climbs(df, min_gradient=2.0, min_length=400, join_dist=1500):
         if length <= 0:
             continue
         grade = gain / length * 100.0
-        if gain < MIN_GAIN_M or length < min_length or grade < min_gradient or length * grade < MIN_SCORE:
+        steep_enough = grade >= min_gradient or (grade >= LONG_DRAG_GRADIENT and gain >= LONG_DRAG_GAIN_M)
+        if gain < MIN_GAIN_M or length < min_length or not steep_enough or length * grade < MIN_SCORE:
             continue
         r0, r1 = int(rows[a]), int(rows[b])
         vam = 0.0

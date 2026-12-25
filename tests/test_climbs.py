@@ -72,3 +72,13 @@ def test_a_short_steep_ramp_counts_and_noise_does_not():
     assert len(climbs) == 1 and climbs[0]['type'] == "Punchy"
     flat = _ride([(0, 100), (20, 100)], noise_m=3.0)                 # barometer noise on a flat road
     assert detect_climbs(flat) == []
+
+
+def test_a_real_ride_with_a_long_gentle_third_climb():
+    import json, os
+    p = json.load(open(os.path.join(os.path.dirname(__file__), 'data', 'three_climbs_profile.json')))
+    df = pd.DataFrame({'dist_m': p['dist_m'], 'ele': p['ele'],
+                       'time': pd.date_range('2026-12-23', periods=len(p['ele']), freq='3s')})
+    spans = _spans(df, detect_climbs(df))
+    assert len(spans) == 3                                           # the third (about 7 km at 1.9 %) was missed
+    assert 31 < spans[2][0] < 33 and 38 < spans[2][1] < 39.5
