@@ -175,7 +175,9 @@ def test_apply_weather_sets_columns_and_keeps_device_temperature():
     assert out['temp_c'].iloc[0] == 20.0 and out['relative_humidity'].iloc[0] == pytest.approx(0.5)
     assert out['pressure'].iloc[0] == pytest.approx(1000.0)
     df['temp_c'] = 31.0
-    assert (weather.apply_weather(df, payload)['temp_c'] == 31.0).all()
+    both = weather.apply_weather(df, payload)
+    assert (both['temp_c'] == 31.0).all()
+    assert both['weather_temp_c'].iloc[0] == 20.0                # the service's air temperature is kept beside it
     assert 'wind_speed' not in df.columns               # the input is not modified
 
 

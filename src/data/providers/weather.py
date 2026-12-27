@@ -227,7 +227,9 @@ def _interpolate(rows, times):
 def apply_weather(df, payload):
     """
     The ride with wind_speed (m/s), wind_deg (blowing from), temp_c (°C), pressure (hPa at the rider's altitude)
-    and relative_humidity (fraction) columns. A recorded device temperature is kept. df unchanged when there is nothing to apply.
+    and relative_humidity (fraction) columns. A recorded device temperature is kept in temp_c; the weather service's
+    air temperature is always added as weather_temp_c, so pages can show or use either. df unchanged when there is
+    nothing to apply.
     """
     if payload is None or df.empty or 'time' not in df.columns:
         return df
@@ -246,6 +248,7 @@ def apply_weather(df, payload):
                 got['pressure'] = pressure_at(got['pressure'].to_numpy(), p.get('elevation'), ele.to_numpy())
         for c in cols:
             cols[c][sl] = got[c].to_numpy()
+    df['weather_temp_c'] = cols['temp_c']
     for c, v in cols.items():
         if c == 'temp_c' and 'temp_c' in df.columns and df['temp_c'].notna().any():
             continue                                   # the head unit measured it: better than a model
