@@ -558,6 +558,53 @@ def _render_power(df, settings, current_curve, user_name, decoupling_pct=None):
         if fig: c2.plotly_chart(fig, use_container_width=True)
 
 
+TEMP_SOURCES = {'device': mark("Head unit sensor"), 'weather': mark("Weather service (air)"),
+                'default': mark("None: 15 °C assumed")}
+
+
+def _has(df, col):
+    return col in df.columns and pd.to_numeric(df[col], errors='coerce').notna().any()
+
+
+def _thermal_air_temperature(df):
+    """
+    The ride with the air temperature the heat model will use in temp_c, and which source it is. The head unit's
+    sensor reads warm in sun, from its own electronics and while it settles after being indoors; the weather
+    service gives the hourly air temperature at the ride's position. With both, the rider chooses.
+    """
+    weather = _has(df, 'weather_temp_c')
+    device = _has(df, 'temp_c') and not (                  # without a sensor, temp_c is the weather service's copy
+        weather and np.allclose(pd.to_numeric(df['temp_c'], errors='coerce'),
+                                pd.to_numeric(df['weather_temp_c'], errors='coerce'), equal_nan=True))
+    options = [k for k, ok in (('device', device), ('weather', weather)) if ok]
+    if not options:
+        source = 'default'
+    elif len(options) == 1:
+        source = options[0]
+    else:
+        source = remembered(st.radio, "thermal_temp_source", 'device', t("Air temperature from"), options,
+                            horizontal=True, format_func=lambda k: tr(TEMP_SOURCES[k]),
+                            help=t("The head unit's sensor is inside the device: in sun, on slow climbs and for the "
+                                   "first minutes after being indoors it reads warmer than the air. The weather "
+                                   "service gives the hourly air temperature in the shade at the ride's position."))
+    parts = []
+    if device:
+        d = pd.to_numeric(df['temp_c'], errors='coerce')
+        parts.append(t("head unit {lo:.0f}–{hi:.0f} °C (start {start:.0f} °C)", lo=d.min(), hi=d.max(),
+                       start=d.dropna().iloc[0]))
+    if weather:
+        w = pd.to_numeric(df['weather_temp_c'], errors='coerce')
+        parts.append(t("weather service {lo:.0f}–{hi:.0f} °C", lo=w.min(), hi=w.max()))
+    st.caption(t("Air temperature used: **{source}**", source=tr(TEMP_SOURCES[source]))
+               + (" · " + "; ".join(parts) if parts else ""))
+    out = df
+    if source == 'weather':
+        out = df.assign(temp_c=df['weather_temp_c'])
+    elif source == 'default' and 'temp_c' in df.columns:
+        out = df.drop(columns='temp_c')
+    return out, source
+
+
 def _render_thermal_analysis(df, user_weight, user_height, ftp=None):
     """
     Renders the Thermal Analysis interface with Distance x Elevation plot.
@@ -576,12 +623,13 @@ def _render_thermal_analysis(df, user_weight, user_height, ftp=None):
         
         total_clo = sum([CLOTHING_CATALOG[item] for item in selected_clothing])
         st.caption(t('Total Insulation: **{total_clo:.2f} Clo**', total_clo=total_clo))
+        model_df, source = _thermal_air_temperature(df)
         
         # Trigger Button
         if st.button(t("Run Thermal Simulation")):
             with st.spinner(t("Simulating thermodynamics...")):
                 thermal_df = calculate_thermal_profile(
-                    df, 
+                    model_df, 
                     rider_weight_kg=user_weight, 
                     rider_height_cm=user_height, 
                     clothing_items=selected_clothing,
@@ -591,7 +639,8 @@ def _render_thermal_analysis(df, user_weight, user_height, ftp=None):
                 # Save to session state
                 st.session_state['thermal_results'] = {
                     'id': current_ride_id,
-                    'df': thermal_df
+                    'df': thermal_df,
+                    'source': source,
                 }
 
     # Plotting Logic
@@ -600,6 +649,12 @@ def _render_thermal_analysis(df, user_weight, user_height, ftp=None):
         
         if stored_result['id'] == current_ride_id:
             thermal_df = stored_result['df']
+            used = stored_result.get('source')
+            if used:
+                st.caption(t("Simulated with air temperature from: {source}", source=tr(TEMP_SOURCES[used])))
+                if used != source:
+                    st.info(t("The air temperature source was changed: press **Run Thermal Simulation** again "
+                              "to see its effect."))
             
             # --- PREPARE DATA ---
             # X-Axis: Distance in km
