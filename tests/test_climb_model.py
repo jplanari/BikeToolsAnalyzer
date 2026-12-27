@@ -82,3 +82,47 @@ def test_baseline_reproduces_the_ride_from_its_samples():
     df2 = df.drop(columns=["power", "cda"])                                 # no power meter, no CdA
     b2 = climb_baseline(df2, climb, {"weight": 70.0, "ftp": 250})
     assert b2["power"] is None and b2["cda"] == 0.32
+
+
+# --- wind ----------------------------------------------------------------------------------------------------------
+
+def test_speed_with_wind_balances_drag_on_the_air_speed():
+    g = np.array([0.05])
+    for w in (4.0, -4.0, -8.0):                                      # head, tail, tail faster than the rider
+        v = cm.speed_for_power(250, g, 78, 0.32, 0.005, 1.2, 0.97, wind=np.array([w]))[0]
+        th = np.arctan(0.05)
+        air = v + w
+        force = 78 * cm.G * (np.sin(th) + 0.005 * np.cos(th)) + 0.5 * 1.2 * 0.32 * air * abs(air)
+        assert v * force == pytest.approx(250 * 0.97, rel=1e-6)
+
+
+def test_head_wind_slows_tail_wind_speeds_up():
+    lengths, grades = _climb(grade=0.04)
+    still = cm.climb_time(lengths, grades, 250, 78, 0.32, 0.005)["time_s"]
+    head = cm.climb_time(lengths, grades, 250, 78, 0.32, 0.005, wind=np.full(len(lengths), 4.0))["time_s"]
+    tail = cm.climb_time(lengths, grades, 250, 78, 0.32, 0.005, wind=np.full(len(lengths), -4.0))["time_s"]
+    assert tail < still < head
+    p_head = cm.power_for_time(lengths, grades, still, 78, 0.32, 0.005, wind=np.full(len(lengths), 4.0))
+    assert p_head > 250                                              # same time into the wind needs more power
+
+
+def test_bearings_and_head_wind_component():
+    d = np.array([0, 100, 200])
+    b = cm.step_bearings(d, [350, 10, 10], np.array([100.0, 100.0]))
+    assert b[0] == pytest.approx(0, abs=1) or b[0] == pytest.approx(360, abs=1)   # 350 and 10 average to north
+    w = cm.head_wind(np.array([0.0, 90.0, 180.0]), 5.0, 0.0)          # a north wind
+    assert w == pytest.approx([5.0, 0.0, -5.0], abs=1e-9)             # head wind riding north, tail riding south
+    assert cm.head_wind(None, 5.0, 0.0) is None and cm.head_wind(np.array([0.0]), 0, 0) is None
+
+
+def test_baseline_reads_the_climb_direction_and_the_rides_wind():
+    n = 400
+    d = np.linspace(0, 4000, n)
+    df = pd.DataFrame({'dist_m': d, 'ele': d * 0.06, 'time': pd.date_range('2026-01-01', periods=n, freq='3s'),
+                       'power': np.full(n, 250.0), 'bearing': np.full(n, 135.0),
+                       'wind_speed': np.full(n, 5.0), 'wind_deg': np.full(n, 315.0)})
+    base = climb_baseline(df, {'start_idx': 0, 'end_idx': n - 1}, {'weight': 70.0})
+    assert base['heading'] == pytest.approx(135, abs=0.5)
+    assert base['wind_ms'] == pytest.approx(5.0) and base['wind_from'] == pytest.approx(315, abs=0.5)
+    w = cm.head_wind(base['bearings'], base['wind_ms'], base['wind_from'])
+    assert np.all(w < 0)                                              # riding SE with a NW wind: tail wind
