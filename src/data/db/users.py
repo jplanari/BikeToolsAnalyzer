@@ -1,4 +1,5 @@
 """Riders and their thresholds."""
+import pandas as pd
 from .dialect import Row, integrity_errors, operational_errors
 from .core import backup_db, connect
 from src.i18n import t
@@ -103,6 +104,24 @@ def set_user_sex(user_name, sex):
         return False
     with connect() as conn:
         conn.execute("UPDATE users SET sex = ? WHERE name = ?", (sex, user_name))
+    return True
+
+
+GOAL_NAME_MAX = 80
+
+
+def set_user_goal(user_name, name, date):
+    """Sets the rider's goal event (a name and a date) or clears it with date=None. Returns False if invalid."""
+    if date is None or date == "":
+        name, date = None, None
+    else:
+        try:
+            date = pd.Timestamp(date).strftime("%Y-%m-%d")
+        except (ValueError, TypeError):
+            return False
+        name = (str(name or "").strip()[:GOAL_NAME_MAX]) or None
+    with connect() as conn:
+        conn.execute("UPDATE users SET goal_name = ?, goal_date = ? WHERE name = ?", (name, date, user_name))
     return True
 
 

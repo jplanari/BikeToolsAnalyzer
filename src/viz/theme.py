@@ -138,6 +138,25 @@ def welcome(has_user=True):
     st.info(t("👈 Upload a GPX/FIT file in the sidebar or pick a ride from **Strava** or **Wahoo**."))
 
 
+def file_identity(f):
+    """Name and content digest: the same for the same file on every run (uploads are re-read into new objects)."""
+    import hashlib
+    try:
+        data = f.getvalue()
+    except AttributeError:
+        return (getattr(f, "name", None), id(f))
+    return (getattr(f, "name", None), len(data), hashlib.blake2b(data, digest_size=12).hexdigest())
+
+
+def new_file(f):
+    """True the first time this file is seen in the session (so the Dashboard jumps to it once, not every run)."""
+    key = file_identity(f)
+    if st.session_state.get("last_seen_file") == key:
+        return False
+    st.session_state["last_seen_file"] = key
+    return True
+
+
 DEFAULT_FTP, DEFAULT_LTHR = 200, 170
 
 def ftp_help():
