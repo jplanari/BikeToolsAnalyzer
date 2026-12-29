@@ -89,7 +89,7 @@ def test_every_page_loads_with_no_users(empty_db):
     _no_errors(at)
     assert "create your profile" in _texts(at.subheader)           # no user: the welcome page is only the form
     assert not at.info or "Upload a GPX/FIT" not in _texts(at.info)
-    for page in ("Training", "User Corner", "Analyze Upload"):
+    for page in ("Training", "User Corner", "Analyze Upload", "Dashboard"):
         _no_errors(_go(at, page))
 
 
@@ -310,7 +310,7 @@ def test_deleting_a_user_needs_confirmation(seeded_db):
 def test_gallery_opens_a_saved_ride_and_draws_only_the_chosen_section(seeded_db, monkeypatch):
     import src.viz.ride_analysis as ra
     monkeypatch.setattr(ra, "load_or_fetch", lambda df, *a, **k: (df, None, None))          # no network in tests
-    at = _app()
+    at = _go(_app(), "Analyze Upload")
     _no_errors(at)
     assert "Last 7 days" in {m.label for m in at.metric}
     next(b for b in at.button if b.label == "Open ride").click().run()
@@ -333,6 +333,71 @@ def test_gallery_opens_a_saved_ride_and_draws_only_the_chosen_section(seeded_db,
     assert not [r for r in at.radio if r.label in ("Layout", "X axis")]
     next(b for b in at.button if b.key == "back_to_gallery").click().run()
     assert "Last 7 days" in {m.label for m in at.metric}
+
+
+def _markdown(at):
+    return " ".join(str(m.value) for m in at.markdown)
+
+
+def test_dashboard_is_the_landing_page(seeded_db):
+    at = _app()
+    _no_errors(at)
+    assert _widget(at.radio, "Go to").value == "Dashboard"
+    text = _markdown(at)
+    for title in ("Form", "This week", "Goal", "Last ride", "Best power", "How you are evolving", "Last 12 months"):
+        assert title in text, title
+    assert "TSB" in text and "rides this week" in text
+    assert len(at.get("plotly_chart")) == 3                        # fitness, weekly volume, calendar
+    for measure in ("km", "tss"):
+        _widget(at.radio, "Weekly volume").set_value(measure).run()
+        _no_errors(at)
+
+
+def test_dashboard_counts_down_to_the_goal(seeded_db):
+    goal = pd.Timestamp.today().normalize() + pd.Timedelta(days=100)
+    assert db.set_user_goal("Rider", "Marmotte", goal.date())
+    at = _app()
+    _no_errors(at)
+    text = _markdown(at)
+    assert "100</em> days to Marmotte" in text and "Base" in text
+    next(b for b in at.button if b.label == "Clear goal").click().run()
+    _no_errors(at)
+    assert db.get_user_data("Rider")["goal_date"] is None
+
+
+def test_dashboard_after_the_goal_asks_for_the_next_one(seeded_db):
+    assert db.set_user_goal("Rider", "Done", (pd.Timestamp.today() - pd.Timedelta(days=3)).date())
+    at = _app()
+    _no_errors(at)
+    assert "has passed" in _markdown(at)
+
+
+def test_dashboard_goal_form_saves_the_event(seeded_db):
+    at = _app()
+    _widget(at.text_input, "Event").set_value("Quebrantahuesos")
+    _widget(at.date_input, "Date").set_value((pd.Timestamp.today() + pd.Timedelta(days=10)).date())
+    next(b for b in at.button if b.label == "Save").click().run()
+    _no_errors(at)
+    user = db.get_user_data("Rider")
+    assert user["goal_name"] == "Quebrantahuesos" and user["goal_date"]
+    assert "Taper" in _markdown(at)                                 # 10 days out: the taper
+
+
+def test_dashboard_opens_the_last_ride(seeded_db, monkeypatch):
+    import src.viz.ride_analysis as ra
+    monkeypatch.setattr(ra, "load_or_fetch", lambda df, *a, **k: (df, None, None))
+    at = _app()
+    at.button(key="overview_open_last").click().run()
+    _no_errors(at)
+    assert _widget(at.radio, "Go to").value == "Analyze Upload"
+    assert next(r for r in at.radio if r.label == "Section").options[0] == "📊 Summary"
+
+
+def test_dashboard_for_a_rider_without_rides_explains_what_to_do(empty_db):
+    db.save_user("New", 250, 170, 70.0, 180.0)
+    at = _app()
+    _no_errors(at)
+    assert "Upload a GPX/FIT" in _texts(at.info)
 
 
 def test_user_corner_adds_a_bike_from_its_parts(seeded_db):

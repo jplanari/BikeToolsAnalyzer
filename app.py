@@ -1,5 +1,6 @@
 import streamlit as st
 from src.data.db import init_db
+from src.viz.overview_page import render_overview
 from src.viz.dashboard import (render_sidebar, process_and_display_analysis, render_history,
                                render_user_corner, handle_strava_callback)
 from src.viz.training_page import render_training_page
@@ -44,7 +45,18 @@ handle_strava_callback()
 app_mode, selected_user, current_file, settings = render_sidebar()
 
 # --- 2. MAIN PAGE LOGIC ---
-if app_mode == "Analyze Upload":
+fresh_file = current_file is not None and theme.new_file(current_file)   # noted on every page, so it counts once
+if app_mode == "Dashboard" and fresh_file:
+    st.session_state["goto_page"] = "Analyze Upload"         # a file just uploaded or picked: show it, once
+    st.rerun()
+
+if app_mode == "Dashboard":
+    if selected_user:
+        render_overview(selected_user)
+    else:
+        theme.welcome(has_user=False)
+
+elif app_mode == "Analyze Upload":
     opened = current_file if current_file is not None else st.session_state.get("gallery_file")
     if opened is not None:
         if current_file is None and st.button(t("← All rides"), key="back_to_gallery"):
