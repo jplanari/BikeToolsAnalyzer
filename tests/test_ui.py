@@ -346,7 +346,7 @@ def test_dashboard_is_the_landing_page(seeded_db):
     text = _markdown(at)
     for title in ("Form", "This week", "Goal", "Last ride", "Best power", "How you are evolving", "Last 12 months"):
         assert title in text, title
-    assert "TSB" in text and "rides this week" in text
+    assert "TSB" in text and ("rides this week" in text or "1 ride this week" in text)
     assert len(at.get("plotly_chart")) == 3                        # fitness, weekly volume, calendar
     for measure in ("km", "tss"):
         _widget(at.radio, "Weekly volume").set_value(measure).run()
