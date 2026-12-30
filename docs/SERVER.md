@@ -66,7 +66,7 @@ certificate by itself. Only Caddy is open to the internet (ports 80 and 443).
 3. `touch secrets.toml` (put the `[strava]`, `[wahoo]`, `[polar]` sections in it when you have them; Docker needs the
    file to exist).
 4. `docker compose up -d --build`, then open `https://your-domain`.
-5. Check it: `docker compose ps` (all three running, `app` healthy) and `docker compose logs -f app`.
+5. Check it: `docker compose ps` (all four running, `app` and `api` healthy) and `docker compose logs -f app`.
 
 Update to a new version: `git pull && docker compose up -d --build`. The database lives in a Docker volume and is migrated
 when the app starts. Without Docker, `deploy/biketools.service` is a systemd unit with the same settings.
@@ -80,6 +80,16 @@ into an empty database to test it before you need it:
 
 **Not tested by me.** These files were written without a Docker daemon available, so the first real build is the test.
 `docker compose config` accepts them. Expect to fix small things on the first run and tell me what it says.
+
+## The phone app on a server
+
+The `api` service serves the phone app: `https://your-domain/phone/` in a phone's browser (it can be added to the home
+screen), or the Android app with `https://your-domain` as the server. Riders sign in with their account's e-mail and
+password; nothing has to be started or paired. A phone's sign-in is an ordinary session labelled "phone": it lasts like a
+browser's, and changing the password, "Sign out everywhere" or deleting the account ends it. The same throttles as the web
+sign-in apply. The phone only reads data; uploads and imports stay on the website.
+
+The desktop app's pairing tokens are not accepted on a server, and the server has no "phone server" button.
 
 ## Limits on uploads and storage
 

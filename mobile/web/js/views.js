@@ -1,4 +1,4 @@
-import { api, ApiError } from './api.js';
+import { api, ApiError, config } from './api.js';
 import { lineChart, barChart, trackMap } from './charts.js';
 import { clock, dayLong, dayShort, dur, esc, hour, num, span, title } from './fmt.js';
 import { t } from './i18n.js';
@@ -19,7 +19,7 @@ function wireSeg(root, id, on) {
 }
 const skeleton = (n = 4) => '<div class="skeleton"></div>'.repeat(n);
 export const errorMessage = (e) => ({
-  auth: t('The server did not accept this phone. Pair it again.'),
+  auth: config().mode === 'server' ? t('Your session has ended. Sign in again.') : t('The server did not accept this phone. Pair it again.'),
   throttled: t('Too many attempts. Wait a minute and try again.'),
   network: t('Cannot reach the server. Check the address and your connection.'),
 }[e && e.kind] || t('Something went wrong on the server.'));
@@ -183,7 +183,7 @@ export async function trainingView(root, ctx) {
     const w = d.weeks;
     const drawVolume = () => barChart(root.querySelector('#vol'), {
       labels: w.map((x) => dayShort(x.d)), values: w.map((x) => x.hours || 0), color: css('--s1'), label: t('Volume'),
-      yFmt: (v) => num(v, 0) + ' h',
+      yFmt: (v) => num(v, Number.isInteger(v) ? 0 : 1) + ' h',
       vFmt: (v, i) => `${num(v, 1)} h · ${num(w[i].km)} km · ${num(w[i].tss)} TSS · ${w[i].rides} ${t('rides')}`,
     });
     if (w.length) { drawVolume(); ctx.onResize(drawVolume); }

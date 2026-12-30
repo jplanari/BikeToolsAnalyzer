@@ -4,9 +4,17 @@ export class ApiError extends Error {
   constructor(kind, status) { super(kind); this.kind = kind; this.status = status; }
 }
 const MAX_CACHED = 24;
-export const config = () => load('cfg', { server: '', token: '' });
+export const config = () => load('cfg', { server: '', token: '', mode: '' });
 export const saveConfig = (c) => save('cfg', c);
-export const signOut = () => { const c = config(); saveConfig({ server: c.server, token: '' }); clearCache(); };
+/** Forgets the token. On a server the session is also ended there (best effort: offline it simply expires). */
+export const signOut = () => {
+  const c = config();
+  if (c.mode === 'server' && c.token) {
+    fetch(baseUrl(c.server) + '/api/v1/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + c.token } }).catch(() => {});
+  }
+  saveConfig({ server: c.server, token: '', mode: c.mode });
+  clearCache();
+};
 
 export const baseUrl = (server) => {
   const s = (server || '').trim().replace(/\/+$/, '');
@@ -57,11 +65,39 @@ export async function api(path) {
   }
 }
 
-/** Checks an address and a token before they are saved. Returns the rider's profile. */
-export async function connect(server, token) {
+/** What kind of BikeTools answers at this address: 'server' (accounts: e-mail and password) or 'desktop' (a pairing
+ * token from the desktop app). Throws ApiError('network') if nothing (or not BikeTools) answers. */
+export async function probe(server) {
   const base = baseUrl(server);
   if (!base) throw new ApiError('network');
   const ping = await get(base + '/api/v1/ping', null, 8000);
   if (!ping || ping.app !== 'BikeTools') throw new ApiError('network');
-  return get(base + '/api/v1/me', token, 8000);
+  return ping.mode === 'server' ? 'server' : 'desktop';
+}
+
+/** Checks an address and a token before they are saved. Returns the rider's profile. */
+export async function connect(server, token) {
+  await probe(server);
+  return get(baseUrl(server) + '/api/v1/me', token, 8000);
+}
+
+/** Signs in to a hosted server with the account's e-mail and password. Returns the session token. Errors: 'wrong',
+ * 'unverified', 'throttled', 'network', 'http'. */
+export async function signIn(server, email, password) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  let r;
+  try {
+    r = await fetch(baseUrl(server) + '/api/v1/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+      body: JSON.stringify({ email, password }),
+    });
+  } catch { throw new ApiError('network'); } finally { clearTimeout(timer); }
+  if (r.status === 401) throw new ApiError('wrong', 401);
+  if (r.status === 403) throw new ApiError('unverified', 403);
+  if (r.status === 429) throw new ApiError('throttled', 429);
+  if (!r.ok) throw new ApiError('http', r.status);
+  const data = await r.json();
+  if (!data || !data.token) throw new ApiError('http', r.status);
+  return data.token;
 }

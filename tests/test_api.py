@@ -87,7 +87,7 @@ def test_deleting_a_rider_removes_their_tokens(seeded):
 def test_ping_needs_no_token_but_everything_else_does(seeded, monkeypatch):
     monkeypatch.setattr(api, "_throttle", api.Throttle(limit=100))
     c = Client()
-    assert c.get("/api/v1/ping")["json"] == {"ok": True, "app": "BikeTools", "api": 1}
+    assert c.get("/api/v1/ping")["json"] == {"ok": True, "app": "BikeTools", "api": 1, "mode": "desktop"}
     for path in ("/api/v1/me", "/api/v1/rides", "/api/v1/rides/1", "/api/v1/rides/1/series", "/api/v1/training/load",
                  "/api/v1/training/power"):
         r = c.get(path)
@@ -195,7 +195,7 @@ def test_ride_detail_matches_the_stored_metrics(client):
 
 def test_logged_fuel_is_read_only_in_the_payload(client):
     rid = db.get_user_rides("Rider")[0]['id']
-    db.set_ride_fuel(rid, 120, 1000)
+    db.set_ride_fuel("Rider", rid, 120, 1000)
     e = client.get(f"/api/v1/rides/{rid}")["json"]["energy"]
     assert e["intake"]["eaten_g"] == 120 and e["intake"]["fluid_ml"] == 1000
     assert e["intake"]["status"] in ("Below the guide", "Within the guide", "Above the guide", "No fuel needed")

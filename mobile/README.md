@@ -8,6 +8,12 @@ It is **read-only**. Uploading rides, importing from Strava/Wahoo, planning, the
 phone (browser or Android app)  ──HTTP, token──▶  phone server (your computer)  ──▶  your BikeTools database
 ```
 
+Two ways to connect, and the app finds out which one an address uses:
+
+- **A shared BikeTools server** (see `docs/SERVER.md`): open `https://the-server/phone/` or give the Android app
+  `https://the-server`, then sign in with your account's e-mail and password.
+- **Your own computer** (the desktop app): start the phone server and pair the phone with a token, as below.
+
 ## 1. Start the phone server
 
 In the desktop app open **User Corner → 📱 Phone app** and press **Start the phone server** (Windows may ask to allow network access). It runs while BikeTools is open.

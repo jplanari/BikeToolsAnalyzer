@@ -165,11 +165,11 @@ def ride(user_name, ride_id):
 
 
 @functools.lru_cache(maxsize=16)
-def _prepared(db_file, ride_id, stamp):
+def _prepared(db_file, user_name, ride_id, stamp):
     """Parsed ride, kept for a few requests (the chart and the map ask separately). `stamp` changes when the
     database is written, so an updated ride is read again."""
     from src.data.processing.pipeline import prepare_ride
-    name, data = db.get_ride_file(ride_id)
+    name, data = db.get_ride_file(user_name, ride_id)
     if not data:
         return None
     df, _, _ = prepare_ride(name, data)
@@ -197,7 +197,7 @@ def series(user_name, ride_id):
     if not row:
         return None
     try:
-        df = _prepared(db.DB_FILE, row['id'], db.data_stamp())
+        df = _prepared(db.DB_FILE, user_name, row['id'], db.data_stamp())
     except Exception as e:                      # a corrupt file must not take the server down
         return {'error': str(e)[:200]}
     if df is None or df.empty:

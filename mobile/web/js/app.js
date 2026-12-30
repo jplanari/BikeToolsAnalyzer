@@ -1,4 +1,4 @@
-import { baseUrl, config, connect, saveConfig, signOut } from './api.js';
+import { baseUrl, config, connect, probe, saveConfig, signIn, signOut } from './api.js';
 import { esc } from './fmt.js';
 import { LANGUAGES, detect, language, setLanguage, t } from './i18n.js';
 import { errorMessage, powerView, rideView, ridesView, trainingView } from './views.js';
@@ -39,21 +39,40 @@ function connectView(prefill = {}) {
   const c = config();
   const sameOrigin = location.protocol.startsWith('http') && !['localhost', '127.0.0.1'].includes(location.hostname) && !window.Capacitor;
   const server = prefill.server || c.server || (sameOrigin ? location.origin : '');
+  let mode = prefill.token ? 'desktop' : (c.server && baseUrl(c.server) === baseUrl(server) ? c.mode : '');
   titleEl.textContent = 'BikeTools';
   document.title = 'BikeTools';
   backEl.hidden = true; drawTabs(null); bannerEl.hidden = true;
   view.innerHTML = `
     <h2>${esc(t('Connect to your BikeTools'))}</h2>
-    <p class="muted">${esc(t('This app shows the data of your BikeTools Analyzer. Start the phone server on your computer, then create an access token in the desktop app (User corner → Phone app).'))}</p>
-    <form id="f" autocomplete="off">
+    <p class="muted" id="intro"></p>
+    <form id="f" autocomplete="on">
       <label for="server">${esc(t('Server address'))}</label>
-      <input id="server" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="http://192.168.1.20:8765" value="${esc(server)}">
-      <label for="token">${esc(t('Access token'))}</label>
-      <input id="token" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="bt_…" value="${esc(prefill.token || '')}">
+      <input id="server" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://biketools.example.com" value="${esc(server)}">
+      <div id="tokenBox" hidden>
+        <label for="token">${esc(t('Access token'))}</label>
+        <input id="token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="bt_…" value="${esc(prefill.token || '')}">
+      </div>
+      <div id="accountBox" hidden>
+        <label for="email">${esc(t('E-mail'))}</label>
+        <input id="email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false">
+        <label for="password">${esc(t('Password'))}</label>
+        <input id="password" type="password" autocomplete="current-password">
+      </div>
       <p class="error" id="err" role="alert" hidden></p>
       <button class="btn" id="go">${esc(t('Connect'))}</button>
     </form>
     <p class="note" id="warn" hidden>${esc(t('This address is not encrypted (http) and is not on a private network. Anyone on the way could read your data and token. Prefer a VPN such as Tailscale or an https address.'))}</p>`;
+  const show = () => {
+    $('tokenBox').hidden = mode !== 'desktop';
+    $('accountBox').hidden = mode !== 'server';
+    $('intro').textContent = mode === 'server'
+      ? t('Sign in with the e-mail and password of your BikeTools account.')
+      : mode === 'desktop'
+        ? t('This app shows the data of your BikeTools Analyzer. Start the phone server on your computer, then create an access token in the desktop app (User corner → Phone app).')
+        : t('Enter the address of your BikeTools: your own server, or your computer running the phone server.');
+    $('go').textContent = mode === 'server' ? t('Sign in') : mode ? t('Connect') : t('Next');
+  };
   const warn = () => {
     const b = baseUrl($('server').value);
     let risky = false;
@@ -63,20 +82,44 @@ function connectView(prefill = {}) {
     } catch { /* not a URL yet */ }
     $('warn').hidden = !risky;
   };
-  $('server').addEventListener('input', warn); warn();
+  let probed = mode ? baseUrl(server) : '';
+  const detectMode = async () => {
+    const b = baseUrl($('server').value);
+    if (!b || b === probed) return;
+    try { mode = await probe(b); probed = b; } catch { mode = ''; probed = ''; }
+    show();
+  };
+  $('server').addEventListener('input', () => { warn(); if (baseUrl($('server').value) !== probed) { mode = ''; probed = ''; show(); } });
+  $('server').addEventListener('change', detectMode);
+  warn(); show();
+  if (server && !mode) detectMode();
   $('f').addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = $('err'), btn = $('go');
     err.hidden = true; btn.disabled = true; btn.textContent = t('Connecting…');
+    const done = () => { btn.disabled = false; show(); };
     try {
-      const me = await connect($('server').value, $('token').value.trim());
-      saveConfig({ server: baseUrl($('server').value), token: $('token').value.trim() });
+      const srv = baseUrl($('server').value);
+      if (!mode || probed !== srv) {                     // first find out what answers there, then ask for the right thing
+        mode = await probe(srv); probed = srv; done();
+        ($('accountBox').hidden ? $('token') : $('email')).focus();
+        return;
+      }
+      let token;
+      if (mode === 'server') token = await signIn(srv, $('email').value.trim(), $('password').value);
+      else token = $('token').value.trim();
+      const me = await connect(srv, token);
+      saveConfig({ server: srv, token, mode });
       setLanguage(detect(me.language));
       location.hash = '#/rides';
       route();
     } catch (ex) {
-      err.textContent = ex.kind === 'auth' ? t('That token was not accepted.') : errorMessage(ex);
-      err.hidden = false; btn.disabled = false; btn.textContent = t('Connect');
+      err.textContent = {
+        auth: t('That token was not accepted.'),
+        wrong: t('Wrong e-mail or password.'),
+        unverified: t('Confirm your e-mail address first: open the link we sent you.'),
+      }[ex.kind] || errorMessage(ex);
+      err.hidden = false; done();
     }
   });
 }
@@ -90,7 +133,7 @@ function settingsView(ctx) {
     <select id="lang">${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" ${k === language() ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
     <button class="btn secondary" id="refresh">${esc(t('Check connection'))}</button>
     <p class="note" id="status" role="status"></p>
-    <button class="btn secondary" id="out">${esc(t('Disconnect this phone'))}</button>
+    <button class="btn secondary" id="out">${esc(c.mode === 'server' ? t('Sign out') : t('Disconnect this phone'))}</button>
     <p class="note">${esc(t('The phone app only reads your data. Uploading, editing and logging what you ate are done in the desktop app.'))}</p>`;
   $('lang').addEventListener('change', (e) => { setLanguage(e.target.value, true); route(); });
   $('refresh').addEventListener('click', async () => {

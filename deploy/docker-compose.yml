@@ -49,11 +49,34 @@ services:
     volumes:
       - ./secrets.toml:/app/.streamlit/secrets.toml:ro
 
+  # The phone app's API and pages (same image, same database). Riders sign in with their account; see SERVER.md.
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "src.api", "serve", "--host", "0.0.0.0", "--port", "8765"]
+    environment:
+      BIKETOOLS_SERVER_MODE: "1"
+      BIKETOOLS_TRUST_PROXY: "1"
+      BIKETOOLS_DATABASE_URL: postgresql://biketools:${POSTGRES_PASSWORD}@db:5432/biketools
+      BIKETOOLS_SECRET_KEY: ${BIKETOOLS_SECRET_KEY}
+      BIKETOOLS_API_ORIGINS: https://${DOMAIN}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/api/v1/ping', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   caddy:
     image: caddy:2
     restart: unless-stopped
     depends_on:
       - app
+      - api
     ports:
       - "80:80"
       - "443:443"

@@ -10,6 +10,7 @@ RUN pip install -r requirements.txt -r requirements-server.txt
 
 COPY app.py ./
 COPY src ./src
+COPY mobile/web ./mobile/web
 COPY .streamlit/config.toml ./.streamlit/config.toml
 
 # The app runs without root rights. Provider keys (secrets.toml) are mounted at run time, never baked into the image.

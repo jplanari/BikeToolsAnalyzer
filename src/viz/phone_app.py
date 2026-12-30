@@ -1,4 +1,5 @@
 """User Corner section for the phone app: pair a phone (make an access token), see the paired phones, revoke one."""
+import os
 import socket
 import time
 from urllib.parse import quote
@@ -41,7 +42,32 @@ def _when(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else t("never")
 
 
+def phone_url():
+    """Where riders of a hosted server open the phone app (Caddy sends /phone/ to the API service)."""
+    base = os.environ.get("BIKETOOLS_PUBLIC_URL", "").strip().rstrip("/")
+    return f"{base}/phone/" if base else None
+
+
+def render_server_phone_app(user_name):
+    """On a shared server there is nothing to start or pair: the phone signs in with the rider's own account."""
+    st.subheader(t("📱 Phone app"))
+    st.caption(t("See your rides, training load and power profile on your phone. It signs in with the same e-mail "
+                 "and password as this site and only reads your data."))
+    url = phone_url()
+    if url:
+        st.markdown(t("Open **{url}** on your phone and sign in, or install the Android app and enter `{server}` as "
+                      "the server.", url=url, server=url[:-len("/phone/")]))
+    else:
+        st.info(t("Ask whoever runs this server for the phone app's address."))
+    st.caption(t("A phone stays signed in while you use it, for up to 90 days; 30 days without use end it. Changing "
+                 "your password or \"Sign out everywhere\" signs it out too."))
+
+
 def render_phone_app(user_name):
+    from src import serverconf
+    if serverconf.server_mode():
+        render_server_phone_app(user_name)
+        return
     st.subheader(t("📱 Phone app"))
     st.caption(t("See your rides, training load and power profile on your phone. The phone talks to this computer: "
                "it needs the phone server running, and only reads your data."))

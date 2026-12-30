@@ -1,6 +1,8 @@
 """The phone API as a WSGI application (standard library only), plus the phone web app's static files.
 
-    GET /api/v1/ping                 no token; lets the app test a server address
+    GET /api/v1/ping                 no token; lets the app test a server address and learn its mode
+    POST /api/v1/login               server mode only: {"email", "password"} -> {"token", "rider"} (an account session)
+    POST /api/v1/logout              ends this phone's session (server mode) - pairing tokens are revoked on the desktop
     GET /api/v1/me                   the rider this token belongs to
     GET /api/v1/rides?limit&offset   ride list, newest first, duplicates collapsed
     GET /api/v1/rides/<id>           one ride's stored metrics, zones, power curve, energy
@@ -8,9 +10,12 @@
     GET /api/v1/training/load        fitness, fatigue, form, volume
     GET /api/v1/training/power       power curves, records, critical power, profile
 
-Everything else is read from `mobile/web`. The API only reads; nothing can be changed through it. A request needs
-`Authorization: Bearer <token>` (tokens are made in the desktop app's User corner, or with `python -m src.api token
-create`); each token belongs to one rider and sees only that rider's data."""
+Everything else is read from `mobile/web`. Apart from signing in and out, the API only reads. A request needs
+`Authorization: Bearer <token>`; each token belongs to one rider and sees only that rider's data.
+* Desktop: the token is a pairing token made in the User corner (or `python -m src.api token create`).
+* Server (BIKETOOLS_SERVER_MODE): the token is an ordinary account session from POST /login, labelled "phone", so it
+  shows up and ends like any other sign-in (password change, "sign out everywhere", account deletion). Pairing tokens
+  are not accepted there."""
 import json
 import logging
 import mimetypes
@@ -20,7 +25,9 @@ import threading
 import time
 from pathlib import Path
 
+from src import serverconf
 from src.data import db
+from src.data.db import accounts
 from . import payloads
 
 log = logging.getLogger("biketools.api")
@@ -29,6 +36,7 @@ API = "/api/v1"
 WEB_ROOT = Path(os.environ.get("BIKETOOLS_WEB_ROOT") or Path(__file__).resolve().parents[2] / "mobile" / "web")
 APP_ORIGINS = ("https://localhost", "http://localhost", "capacitor://localhost")    # the Android app's own origins
 FAIL_LIMIT, FAIL_WINDOW_S = 10, 60          # failed token checks allowed per address per window
+MAX_BODY = 4096                             # a sign-in is a few dozen bytes
 
 
 def allowed_origins():
@@ -68,6 +76,8 @@ _throttle = Throttle()
 
 _ROUTES = [
     (re.compile(r"^/ping$"), "ping", False),
+    (re.compile(r"^/login$"), "login", False),
+    (re.compile(r"^/logout$"), "logout", True),
     (re.compile(r"^/me$"), "me", True),
     (re.compile(r"^/rides$"), "rides", True),
     (re.compile(r"^/rides/(\d+)$"), "ride", True),
@@ -98,7 +108,7 @@ def _query(environ):
 
 def _dispatch(name, user, args, query):
     if name == "ping":
-        return {"ok": True, "app": "BikeTools", "api": 1}
+        return {"ok": True, "app": "BikeTools", "api": 1, "mode": "server" if serverconf.server_mode() else "desktop"}
     if name == "me":
         return payloads.me(user)
     if name == "rides":
@@ -121,8 +131,50 @@ def _bearer(environ):
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
+def authenticate(token):
+    """The rider a bearer token belongs to: an account session on a server, a pairing token on the desktop."""
+    if not token:
+        return None
+    if serverconf.server_mode():
+        return accounts.session_user(token)
+    return db.lookup_api_token(token)
+
+
+def _json_body(environ):
+    try:
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        size = 0
+    if size <= 0 or size > MAX_BODY:
+        raise BadRequest("send a small JSON body")
+    try:
+        data = json.loads(environ["wsgi.input"].read(size).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise BadRequest("the body is not JSON")
+    if not isinstance(data, dict):
+        raise BadRequest("the body must be a JSON object")
+    return data
+
+
+SIGN_IN = {accounts.OK: ("200 OK", None), accounts.WRONG: ("401 Unauthorized", "wrong"),
+           accounts.UNVERIFIED: ("403 Forbidden", "unverified"), accounts.THROTTLED: ("429 Too Many Requests", "throttled")}
+
+
+def _login(environ):
+    """(status, payload) for POST /login. Uses the accounts' own throttles (per e-mail and per address)."""
+    if not serverconf.server_mode():
+        return "404 Not Found", {"error": "this server has no accounts; pair the phone from the desktop app"}
+    body = _json_body(environ)
+    email, password = body.get("email"), body.get("password")
+    if not isinstance(email, str) or not isinstance(password, str):
+        raise BadRequest("email and password are required")
+    status, token, rider = accounts.login(email, password, client=_client(environ), label="phone")
+    code, error = SIGN_IN[status]
+    return code, ({"token": token, "rider": rider} if status == accounts.OK else {"error": error})
+
+
 def _client(environ):
-    if os.environ.get("BIKETOOLS_API_TRUST_PROXY") == "1":          # behind a reverse proxy the address is in this header
+    if os.environ.get("BIKETOOLS_API_TRUST_PROXY") == "1" or serverconf.trust_proxy():   # address set by the proxy
         fwd = environ.get("HTTP_X_FORWARDED_FOR", "").split(",")[0].strip()
         if fwd:
             return fwd
@@ -154,7 +206,7 @@ def application(environ, start_response):
     if origin and origin in allowed_origins():
         headers += [("Access-Control-Allow-Origin", origin), ("Vary", "Origin"),
                     ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
-                    ("Access-Control-Allow-Methods", "GET, OPTIONS"), ("Access-Control-Max-Age", "600")]
+                    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"), ("Access-Control-Max-Age", "600")]
 
     def respond(status, ctype, body, extra=()):
         data = body if isinstance(body, bytes) else body.encode()
@@ -167,10 +219,14 @@ def application(environ, start_response):
 
     if method == "OPTIONS":
         return respond("204 No Content", "text/plain", b"")
-    if method not in ("GET", "HEAD"):
+    is_api = path == API or path.startswith(API + "/")
+    wants_post = is_api and path[len(API):] in ("/login", "/logout")
+    if method not in ("GET", "HEAD") and not (method == "POST" and wants_post):
         return fail("405 Method Not Allowed", "read-only API", [("Allow", "GET, HEAD, OPTIONS")])
+    if wants_post and method != "POST":
+        return fail("405 Method Not Allowed", "use POST", [("Allow", "POST, OPTIONS")])
 
-    if not (path == API or path.startswith(API + "/")):
+    if not is_api:
         status, ctype, body = _static(path)
         return respond(status, ctype, body, [("Cache-Control", "no-cache")])
 
@@ -188,10 +244,20 @@ def application(environ, start_response):
         who = _client(environ)
         if _throttle.blocked(who):
             return fail("429 Too Many Requests", "too many failed attempts; wait a minute", [store, ("Retry-After", "60")])
-        user = db.lookup_api_token(_bearer(environ))
+        user = authenticate(_bearer(environ))
         if not user:
             _throttle.fail(who)
             return fail("401 Unauthorized", "missing or invalid token", [store, ("WWW-Authenticate", "Bearer")])
+    if name == "login":
+        try:
+            code, payload = _login(environ)
+        except BadRequest as e:
+            return fail("400 Bad Request", str(e), [store])
+        return respond(code, "application/json; charset=utf-8", json.dumps(payload), [store])
+    if name == "logout":
+        if serverconf.server_mode():
+            accounts.logout(_bearer(environ))
+        return respond("200 OK", "application/json; charset=utf-8", json.dumps({"ok": True}), [store])
     try:
         result = _dispatch(name, user, m.groups(), _query(environ))
     except BadRequest as e:
