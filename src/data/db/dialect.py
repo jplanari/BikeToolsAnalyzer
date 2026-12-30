@@ -50,7 +50,7 @@ def operational_errors():
 _DDL = re.compile(r"^\s*(CREATE|ALTER)\b", re.I)
 _INSERT = re.compile(r"^\s*INSERT\s+INTO\s+(\w+)", re.I)
 _READ = re.compile(r"^\s*(SELECT|WITH|SHOW|EXPLAIN)\b", re.I)
-SERIAL_TABLES = frozenset({"users", "rides", "power_records", "bikes", "planned_sessions"})   # tables with `id`
+SERIAL_TABLES = frozenset({"users", "rides", "power_records", "bikes", "planned_sessions", "api_tokens"})   # tables with `id`
 
 
 def to_pg_ddl(sql):

@@ -5,5 +5,15 @@
 	request_body {
 		max_size 250MB
 	}
-	reverse_proxy app:8501
+	# The phone app: its API and its pages are served by the "api" service; everything else is the Streamlit app.
+	handle /api/* {
+		reverse_proxy api:8765
+	}
+	redir /phone /phone/
+	handle_path /phone/* {
+		reverse_proxy api:8765
+	}
+	handle {
+		reverse_proxy app:8501
+	}
 }
